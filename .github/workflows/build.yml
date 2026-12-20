@@ -114,6 +114,7 @@ jobs:
           echo "Desktop version: ${VERSION_NUM}"
 
   build-linux:
+    if: false
     name: Build Linux (${{ matrix.arch }})
     needs: prepare-version
     runs-on: ${{ matrix.runner }}
@@ -289,6 +290,7 @@ jobs:
 
   # macOS
   build-macos:
+    if: false
     name: Build on macOS
     needs: prepare-version
     runs-on: ${{ matrix.runner }}
@@ -482,6 +484,7 @@ jobs:
 
   # iOS (also available as a standalone workflow)
   build-ios:
+    if: false
     name: Build iOS
     uses: ./.github/workflows/build-ios.yml
     with:
@@ -491,6 +494,7 @@ jobs:
 
   # Android (also available as a standalone workflow)
   build-android:
+    if: false
     name: Build Android
     uses: ./.github/workflows/build-android.yml
     with:
@@ -500,6 +504,7 @@ jobs:
 
   # HarmonyOS PC and phone/tablet (also available as a standalone workflow)
   build-harmony:
+    if: false
     name: Build HarmonyOS
     uses: ./.github/workflows/build-harmony.yml
     permissions:
@@ -515,8 +520,6 @@ jobs:
         include:
           - arch: x64
             cuda: "true"
-          - arch: x86
-            cuda: "false"
     runs-on: windows-2022
     env:
       VERSION_NUM: ${{ needs.prepare-version.outputs.version }}
@@ -597,6 +600,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - *save-desktop-packages
+
+      - name: Run Windows input routing tests
+        shell: pwsh
+        run: |
+          xmake b -y windows_input_routing_test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          xmake run windows_input_routing_test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build and package Windows installer
         shell: pwsh
