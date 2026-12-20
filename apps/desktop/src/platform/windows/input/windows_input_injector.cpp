@@ -66,13 +66,18 @@ std::optional<DWORD> ProcessIntegrity(HANDLE process) {
   return *GetSidSubAuthority(sid, count - 1);
 }
 
+struct IntegrityProbe {
+  std::optional<DWORD> level;
+  bool access_denied = false;
+};
+
 // Keep a bounded set of process handles on the input thread. The handle
 // identifies the original process even if its PID is subsequently reused.
-std::optional<DWORD> TargetIntegrity(DWORD pid, bool motion) {
+IntegrityProbe TargetIntegrity(DWORD pid, bool motion) {
   struct Entry {
     DWORD pid = 0;
     std::unique_ptr<void, decltype(&CloseHandle)> process{nullptr, CloseHandle};
-    std::optional<DWORD> level;
+    IntegrityProbe probe;
     ULONGLONG expires = 0;
   };
   static thread_local std::array<Entry, 4> cache;
@@ -84,20 +89,23 @@ std::optional<DWORD> TargetIntegrity(DWORD pid, bool motion) {
     slot = &cached;
     // A move can race a newly activated process. Throttle failed probes for
     // motion only: the next click, wheel or key needs its own decision.
-    if (now >= cached.expires || (!motion && !cached.level)) break;
-    if (!cached.process) return {};
+    if (now >= cached.expires || (!motion && !cached.probe.level)) break;
+    if (!cached.process) return cached.probe;
     DWORD status = 0;
     if (GetExitCodeProcess(cached.process.get(), &status) && status == STILL_ACTIVE)
-      return cached.level;
+      return cached.probe;
     break;
   }
   auto& entry = slot ? *slot : cache[next++ % cache.size()];
   entry.pid = pid;
-  entry.process.reset(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-  entry.level = entry.process ? ProcessIntegrity(entry.process.get()) : std::nullopt;
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  // Replacing a cached handle can change the thread's last error.
+  const bool denied = !process && GetLastError() == ERROR_ACCESS_DENIED;
+  entry.process.reset(process);
+  entry.probe = {process ? ProcessIntegrity(process) : std::nullopt, denied};
   // Recheck an inaccessible token promptly and refresh long-lived processes.
-  entry.expires = now + (entry.level ? 5000 : 100);
-  return entry.level;
+  entry.expires = now + (entry.probe.level ? 5000 : 100);
+  return entry.probe;
 }
 
 void WarnMissingInputService(DWORD pid, DWORD target, DWORD host) {
@@ -271,14 +279,26 @@ bool ShouldTryUserDesktopInput(bool consent, bool service_available,
     if (pid == previous || pid == GetCurrentProcessId()) continue;
     previous = pid;
     const auto target = TargetIntegrity(pid, motion);
-    if (!target) {
+    if (!target.level) {
+      // Even an elevated host can be denied a limited query on the foreground
+      // process. Local SendInput may then report success without moving the
+      // cursor. Recheck ownership before using the session-validated service.
+      if (target.access_denied && service_available && window == foreground &&
+          GetForegroundWindow() == window) {
+        DWORD owner = 0;
+        if (GetWindowThreadProcessId(window, &owner) && owner == pid) {
+          ScopedUserDesktopInputThread::SampleRoute(
+              "foreground_access_denied", false, service_available, kind, motion);
+          return false;
+        }
+      }
       unknown = "target_integrity_unknown";
       continue;
     }
-    if (!self || *target <= *self) continue;
+    if (!self || *target.level <= *self) continue;
     // SendInput can report success without reaching the menu. Select the
     // service before sending, never replay an ambiguous click or key.
-    if (!service_available) WarnMissingInputService(pid, *target, *self);
+    if (!service_available) WarnMissingInputService(pid, *target.level, *self);
     ScopedUserDesktopInputThread::SampleRoute(
         "higher_integrity", !service_available, service_available, kind, motion);
     return !service_available;
